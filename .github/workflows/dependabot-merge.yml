@@ -1,0 +1,66 @@
+name: Merge compatible Dependabot updates
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Never check out PR code in this privileged workflow.
+      - name: Verify signed bump and merge the tested commit
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json, os, re, subprocess
+
+          def api(path, *args):
+              return json.loads(subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/{path}", *args]))
+
+          def skip(reason):
+              print("Manual review:", reason)
+              raise SystemExit(0)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+              run = json.load(f)["workflow_run"]
+          sha = run["head_sha"]
+          if len(run["pull_requests"]) != 1:
+              skip("ambiguous PR")
+          path = "pulls/" + str(run["pull_requests"][0]["number"])
+          pr = api(path)
+          bot = "dependabot[bot]"
+          if (pr["user"]["login"] != bot or pr["state"] != "open" or pr["draft"]
+                  or pr["base"]["ref"] != "main" or pr["head"]["sha"] != sha
+                  or pr["head"]["repo"]["full_name"] != repo or pr["commits"] != 1):
+              skip("not a current, single-commit Dependabot PR")
+          commit = api(path + "/commits")[0]
+          if (commit["sha"] != sha or (commit["author"] or {}).get("login") != bot
+                  or not commit["commit"]["verification"]["verified"]):
+              skip("unverified commit")
+          # Use the signed commit subject, never the editable PR title.
+          subject = commit["commit"]["message"].splitlines()[0]
+          bump = re.fullmatch(r"Bump [\w./-]+ from v?(\d+\.\d+\.\d+) to v?(\d+\.\d+\.\d+)(?: in /[\w./-]*)?", subject, re.I)
+          if not bump:
+              skip("unrecognized or pre-release version")
+          old, new = [tuple(map(int, v.split("."))) for v in bump.groups()]
+          if not (old < new and old[0] == new[0] and
+                  (old[0] > 0 or (old[1] > 0 and old[1] == new[1]))):
+              skip("potentially breaking update")
+          result = api(path + "/merge", "--method", "PUT", "-f", "sha=" + sha, "-f", "merge_method=squash")
+          if not result["merged"]:
+              raise SystemExit("Merge failed")
