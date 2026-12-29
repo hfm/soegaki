@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 pub fn run(args: &[String]) -> R<()> {
     let mut apply = false;
     let mut limit = None;
+    let mut url = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -21,21 +22,46 @@ pub fn run(args: &[String]) -> R<()> {
                         .ok_or("--limit requires a positive integer")?,
                 );
             }
-            _ => return Err("Usage: soegaki run [--apply] [--limit N]".into()),
+            "--url" if url.is_none() => {
+                url = Some(
+                    args.next()
+                        .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                        .ok_or("--url requires a bookmark URL")?,
+                );
+            }
+            _ => return Err("Usage: soegaki run [--apply] [--limit N | --url URL]".into()),
         }
     }
 
-    let candidates: Vec<_> = candidates(&[])?
-        .into_iter()
-        .filter(|(_, missing)| missing.description || missing.tags)
-        .take(limit.unwrap_or(usize::MAX))
-        .collect();
-    if candidates.is_empty() {
-        println!("No candidates in the configured feeds.");
-        return Ok(());
+    if url.is_some() && limit.is_some() {
+        return Err("--url and --limit cannot be used together".into());
     }
 
-    let mut pinboard = Pinboard::new(var("PINBOARD_API_TOKEN")?)?;
+    let mut pinboard;
+    let candidates: Vec<_> = if let Some(url) = url {
+        pinboard = Pinboard::new(var("PINBOARD_API_TOKEN")?)?;
+        let lookup = pinboard.lookup(url)?;
+        let bookmark = Bookmark::from_lookup(&lookup, url)?
+            .ok_or("No Pinboard bookmark matches the specified URL")?;
+        let missing = bookmark.missing();
+        if !missing.description && !missing.tags {
+            println!("The bookmark already has a description and tags.");
+            return Ok(());
+        }
+        vec![(url.as_str().to_owned(), missing)]
+    } else {
+        let candidates: Vec<_> = candidates(&[])?
+            .into_iter()
+            .filter(|(_, missing)| missing.description || missing.tags)
+            .take(limit.unwrap_or(usize::MAX))
+            .collect();
+        if candidates.is_empty() {
+            println!("No candidates in the configured feeds.");
+            return Ok(());
+        }
+        pinboard = Pinboard::new(var("PINBOARD_API_TOKEN")?)?;
+        candidates
+    };
     var("OPENAI_API_KEY")?;
     var("OPENAI_MODEL")?;
     let known_tags = if candidates.iter().any(|(_, missing)| missing.tags) {

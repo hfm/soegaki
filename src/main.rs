@@ -192,7 +192,7 @@ fn run() -> R<()> {
         }
         Some("run") => enrichment::run(&args[1..])?,
         _ => {
-            return Err("Usage: soegaki plan [feed.json ...] | preview URL_OR_FILE | run [--apply] [--limit N]".into());
+            return Err("Usage: soegaki plan [feed.json ...] | preview URL_OR_FILE | run [--apply] [--limit N | --url URL]".into());
         }
     }
     Ok(())
