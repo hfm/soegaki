@@ -34,7 +34,7 @@ jobs:
         run: |
           cargo test --locked --target "$TARGET"
           cargo build --locked --release --target "$TARGET"
-          "target/$TARGET/release/soegaki" plan examples/feed.json
+          "target/$TARGET/release/soegaki" --help
           package="soegaki-${GITHUB_REF_NAME}-${TARGET}"
           mkdir "$package"
           cp "target/$TARGET/release/soegaki" LICENSE "$package/"
@@ -79,7 +79,7 @@ jobs:
           tags: soegaki:smoke-test
       - name: Test image
         run: |
-          docker run --rm --network none --volume "$PWD/examples/feed.json:/feed.json:ro" soegaki:smoke-test plan /feed.json
+          docker run --rm --network none soegaki:smoke-test --help
       - name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}

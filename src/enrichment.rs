@@ -1,67 +1,70 @@
 use crate::{
-    R, article, candidates, extract,
+    R, article, extract, feed_candidates,
     pinboard::{Bookmark, Pinboard},
-    preview, var,
+    suggest, var,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-pub fn run(args: &[String]) -> R<()> {
+pub const USAGE: &str = "Usage: soegaki run [--apply] [--url URL ...]";
+
+fn parse_args(args: &[String]) -> R<(bool, Vec<&str>)> {
     let mut apply = false;
-    let mut limit = None;
-    let mut url = None;
+    let mut urls = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--apply" if !apply => apply = true,
-            "--limit" if limit.is_none() => {
-                limit = Some(
-                    args.next()
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .filter(|&value| value > 0)
-                        .ok_or("--limit requires a positive integer")?,
-                );
+            "--url" => {
+                let url = args
+                    .next()
+                    .map(String::as_str)
+                    .filter(|url| !url.trim().is_empty() && !url.starts_with('-'))
+                    .ok_or("--url requires a bookmark URL")?;
+                if seen.insert(url) {
+                    urls.push(url);
+                }
             }
-            "--url" if url.is_none() => {
-                url = Some(
-                    args.next()
-                        .filter(|value| !value.is_empty() && !value.starts_with('-'))
-                        .ok_or("--url requires a bookmark URL")?,
-                );
-            }
-            _ => return Err("Usage: soegaki run [--apply] [--limit N | --url URL]".into()),
+            _ => return Err(USAGE.into()),
         }
     }
+    Ok((apply, urls))
+}
 
-    if url.is_some() && limit.is_some() {
-        return Err("--url and --limit cannot be used together".into());
-    }
-
-    let mut pinboard;
-    let candidates: Vec<_> = if let Some(url) = url {
-        pinboard = Pinboard::new(var("PINBOARD_API_TOKEN")?)?;
-        let lookup = pinboard.lookup(url)?;
-        let bookmark = Bookmark::from_lookup(&lookup, url)?
-            .ok_or("No Pinboard bookmark matches the specified URL")?;
-        let missing = bookmark.missing();
-        if !missing.description && !missing.tags {
-            println!("The bookmark already has a description and tags.");
-            return Ok(());
-        }
-        vec![(url.as_str().to_owned(), missing)]
-    } else {
-        let candidates: Vec<_> = candidates(&[])?
+pub fn run(args: &[String]) -> R<()> {
+    let (apply, urls) = parse_args(args)?;
+    let mut candidates: Vec<_> = if urls.is_empty() {
+        feed_candidates()?
             .into_iter()
             .filter(|(_, missing)| missing.description || missing.tags)
-            .take(limit.unwrap_or(usize::MAX))
-            .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if urls.is_empty() && candidates.is_empty() {
+        println!("No candidates in the configured feeds.");
+        return Ok(());
+    }
+
+    let mut pinboard = Pinboard::new(var("PINBOARD_API_TOKEN")?)?;
+    if !urls.is_empty() {
+        for (index, url) in urls.into_iter().enumerate() {
+            let lookup = pinboard.lookup(url)?;
+            let Some(bookmark) = Bookmark::from_lookup(&lookup, url)? else {
+                eprintln!("URL {} skipped: No exact Pinboard match", index + 1);
+                continue;
+            };
+            let missing = bookmark.missing();
+            if missing.description || missing.tags {
+                candidates.push((url.to_owned(), missing));
+            }
+        }
         if candidates.is_empty() {
-            println!("No candidates in the configured feeds.");
+            println!("No matching bookmarks with missing descriptions or tags.");
             return Ok(());
         }
-        pinboard = Pinboard::new(var("PINBOARD_API_TOKEN")?)?;
-        candidates
-    };
+    }
     var("OPENAI_API_KEY")?;
     var("OPENAI_MODEL")?;
     let known_tags = if candidates.iter().any(|(_, missing)| missing.tags) {
@@ -82,7 +85,7 @@ pub fn run(args: &[String]) -> R<()> {
                 continue;
             }
         };
-        let suggestion = preview(&body, &known_tags)?;
+        let suggestion = suggest(&body, &known_tags)?;
         let latest = pinboard.lookup(url)?;
         let Some(bookmark) = Bookmark::from_lookup(&latest, url)? else {
             skipped += 1;
@@ -149,4 +152,26 @@ fn suggested_tags(suggestion: &Value) -> R<String> {
         }
     }
     Ok(tags.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeat_url_keeps_first_occurrence_and_order() {
+        let args = [
+            "--url",
+            "https://example.org/b",
+            "--url",
+            "https://example.org/a",
+            "--apply",
+            "--url",
+            "https://example.org/b",
+        ]
+        .map(str::to_owned);
+        let expected = vec!["https://example.org/b", "https://example.org/a"];
+        assert_eq!(parse_args(&args), Ok((true, expected)));
+        assert!(parse_args(&["--url".to_owned(), "--apply".to_owned()]).is_err());
+    }
 }

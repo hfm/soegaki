@@ -14,19 +14,16 @@ Download a binary from [Releases](https://github.com/hfm/soegaki/releases), or u
 
 | Environment variable | Value |
 | --- | --- |
-| `PINBOARD_FEED_URLS` | One or more Pinboard HTTPS JSON feed URLs, separated by spaces or newlines. |
-| `PINBOARD_API_TOKEN` | Pinboard API token for `run`. |
-| `OPENAI_API_KEY` | OpenAI API key for `preview` and `run`. |
+| `PINBOARD_FEED_URLS` | One or more Pinboard HTTPS JSON feed URLs, separated by whitespace. Required for feed runs. |
+| `PINBOARD_API_TOKEN` | Pinboard API token. |
+| `OPENAI_API_KEY` | OpenAI API key. |
 | `OPENAI_MODEL` | OpenAI model with Structured Outputs support. |
-| `PINBOARD_SINCE` | Optional RFC 3339 lower bound on bookmark save time. |
 
 ## Usage
 
 ```sh
-soegaki plan                              # Count bookmarks with missing fields
-soegaki preview URL_OR_FILE               # Suggest a description and tags for one article
-soegaki run --limit 1                     # Review suggestions for one bookmark
-soegaki run --apply --limit 1             # Apply suggestions to one bookmark
+soegaki run --apply
+soegaki run --url https://example.org/a --url https://example.org/b
 ```
 
-`preview` and `run` send extracted article text to OpenAI. `run --apply` fills empty fields and preserves existing descriptions and tags.
+Without `--url`, soegaki processes bookmarks from the configured feeds. It sends extracted article text to OpenAI and prints suggestions by default. Add `--apply` to fill empty descriptions and tags.
