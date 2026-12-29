@@ -29,19 +29,41 @@ impl Pinboard {
     }
 
     fn request(&mut self, method: &str, fields: &[(&str, &str)]) -> R<Value> {
-        if let Some(last) = self.last_request {
-            std::thread::sleep(Duration::from_millis(3100).saturating_sub(last.elapsed()));
-        }
-        self.last_request = Some(Instant::now());
-        // Pinboard v1 only documents query authentication for API tokens.
-        // Never include the request URL or raw HTTP error in diagnostics.
-        let response = self
-            .client
-            .get(format!("https://api.pinboard.in/v1/{method}"))
-            .query(&[("auth_token", self.token.as_str()), ("format", "json")])
-            .query(fields)
-            .send()
-            .map_err(|_| format!("Pinboard {method} request failed"))?;
+        let mut retries = if matches!(method, "posts/get" | "tags/get") {
+            2
+        } else {
+            0
+        };
+        let response = loop {
+            if let Some(last) = self.last_request {
+                std::thread::sleep(Duration::from_millis(3100).saturating_sub(last.elapsed()));
+            }
+            self.last_request = Some(Instant::now());
+            // Pinboard v1 authenticates in the query. Keep URLs and raw errors out of logs.
+            let result = self
+                .client
+                .get(format!("https://api.pinboard.in/v1/{method}"))
+                .query(&[("auth_token", self.token.as_str()), ("format", "json")])
+                .query(fields)
+                .send();
+            match result {
+                Ok(response) => break response,
+                Err(error) => {
+                    let reason = if error.is_timeout() {
+                        "timed out"
+                    } else if error.is_connect() {
+                        "connection failed"
+                    } else {
+                        "request failed"
+                    };
+                    if retries == 0 || error.is_builder() {
+                        return Err(format!("Pinboard {method} {reason}"));
+                    }
+                    retries -= 1;
+                    eprintln!("Pinboard {method} {reason}. Retrying.");
+                }
+            }
+        };
         let status = response.status();
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err("Pinboard rate limit reached. Try again later.".into());

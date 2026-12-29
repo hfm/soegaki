@@ -86,7 +86,9 @@ pub fn run(args: &[String]) -> R<()> {
             }
         };
         let suggestion = suggest(&body, &known_tags)?;
-        let latest = pinboard.lookup(url)?;
+        let latest = pinboard
+            .lookup(url)
+            .map_err(|error| format!("Candidate {}: {error} (updated={updated})", index + 1))?;
         let Some(bookmark) = Bookmark::from_lookup(&latest, url)? else {
             skipped += 1;
             continue;
