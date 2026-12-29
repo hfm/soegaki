@@ -85,7 +85,11 @@ pub fn run(args: &[String]) -> R<()> {
                 continue;
             }
         };
-        let suggestion = suggest(&body, &known_tags)?;
+        let Some(suggestion) = suggest(&body, &known_tags)?.filter(usable_suggestion) else {
+            eprintln!("Candidate {} skipped: No usable suggestion", index + 1);
+            skipped += 1;
+            continue;
+        };
         let latest = pinboard
             .lookup(url)
             .map_err(|error| format!("Candidate {}: {error} (updated={updated})", index + 1))?;
@@ -132,6 +136,33 @@ pub fn run(args: &[String]) -> R<()> {
     Ok(())
 }
 
+fn usable_suggestion(suggestion: &Value) -> bool {
+    if suggestion["status"] != "ok" {
+        return false;
+    }
+
+    // Catch common refusal text even if the model incorrectly reported success.
+    let description = suggestion["description"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .replace('’', "'");
+    ![
+        "i can't access",
+        "i cannot access",
+        "i'm unable to access",
+        "i couldn't access",
+        "i can't provide",
+        "i cannot provide",
+        "リンク先にアクセスできません",
+        "記事にアクセスできません",
+        "本文を確認できません",
+    ]
+    .iter()
+    .any(|prefix| description.starts_with(prefix))
+}
+
 fn suggested_tags(suggestion: &Value) -> R<String> {
     let values = suggestion["tags"]
         .as_array()
@@ -159,6 +190,19 @@ fn suggested_tags(suggestion: &Value) -> R<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_unavailable_suggestions_and_refusal_text() {
+        assert!(!usable_suggestion(&json!({"status": "unavailable"})));
+        assert!(!usable_suggestion(&json!({
+            "status": "ok",
+            "description": "I can’t access the linked article, so I can’t provide an accurate summary or relevant tags."
+        })));
+        assert!(usable_suggestion(&json!({
+            "status": "ok",
+            "description": "記事へのアクセス制御の実装を解説する。"
+        })));
+    }
 
     #[test]
     fn repeat_url_keeps_first_occurrence_and_order() {
